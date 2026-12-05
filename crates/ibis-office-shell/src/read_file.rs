@@ -144,6 +144,11 @@ fn read_file_unguarded(path: &std::path::Path, password: Option<&str>) -> Result
         crate::render::preload::Preload::start_for_next(&presentation);
         return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, xml_view: false });
     }
+    // An EPUB book goes by the reflowable document path: its chapters as one flowing document.
+    if ibis_formats::epub::is_epub(&data) {
+        let opened = ibis_formats::epub::open(data).map_err(|e| e.to_string())?;
+        return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, xml_view: false });
+    }
     if crate::fixed_layout::is_fixed_layout(path.extension().and_then(|e| e.to_str()), &data) {
         let opened = crate::fixed_layout::open_fixed_layout(data.into(), password)?;
         return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, xml_view: false });

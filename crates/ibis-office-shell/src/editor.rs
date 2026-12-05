@@ -1582,13 +1582,15 @@ impl BaseEditor {
                         this.document.set_file(None);
                     } else if (ibis_formats::Kind::of(&loaded.presentation) == ibis_formats::Kind::Workbook && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
                         || loaded.xml_view
-                        || path.extension().is_some_and(|e| ["xls", "ods", "ppt", "pps", "pot", "odp", "otp", "odt", "ott", "hwp", "hwpx", "doc", "dot", "rtf", "txt", "text", "log", "html", "htm", "pdf"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
-                        // An old workbook or presentation (or an OpenDocument workbook) is read as a new .xlsx or .pptx: saving asks where, and leaves the old file as it is.
+                        || path.extension().is_some_and(|e| ["xls", "ods", "ppt", "pps", "pot", "odp", "otp", "odt", "ott", "hwp", "hwpx", "doc", "dot", "rtf", "txt", "text", "log", "html", "htm", "epub", "pdf"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
+                        // An old workbook or presentation (or an OpenDocument workbook) is read as a new .xlsx or .pptx, and an EPUB book as a document of its reflowable text: saving asks where, and leaves the old file as it is.
                         let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let extension = crate::format::info(ibis_formats::Kind::of(&loaded.presentation)).extension;
                         // The update log (K0125): shown as a copy of its text that cannot be changed, and no file: saving asks where (as `updater-log.docx`), and never writes `updater.log`.
                         let is_update_log = ibis_office_updater::paths::log_file().is_some_and(|log| crate::open_guard::same_file(&log, &path));
-                        this.load(loaded.presentation, if is_update_log { name.clone() } else { format!("{stem}.{extension}").into() }, window, cx);
+                        // EPUB keeps its own name, the saved file is a .docx: the book is shown as `demo2.epub`, not `demo2.docx`.
+                        let is_epub = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("epub"));
+                        this.load(loaded.presentation, if is_update_log || is_epub { name.clone() } else { format!("{stem}.{extension}").into() }, window, cx);
                         this.set_loaded_source(loaded.source);
                         this.path = None;
                         this.document.set_file(None);

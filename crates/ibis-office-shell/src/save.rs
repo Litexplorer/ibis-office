@@ -702,6 +702,10 @@ mod protect_tests {
 impl BaseEditor {
     /// The name the save dialogs suggest: the file's name, and for the update log's window (no file; K0125) `updater-log.docx`, never `updater.log`.
     pub fn save_dialog_name(&self) -> SharedString {
-        if self.update_log { "updater-log.docx".into() } else { self.file_name.clone().unwrap_or_default() }
+        let name = if self.update_log { "updater-log.docx".to_string() } else { self.file_name.clone().unwrap_or_default().to_string() };
+        // An EPUB book keeps its own name in the window (`demo2.epub`) while the file it saves is a .docx (editor.rs): taken as it is,
+        // the suggestion would write the docx bytes into a file called `.epub`, so the same name with `.docx` is suggested instead.
+        let stem = name.len().checked_sub(".epub".len()).filter(|end| name.get(*end..).is_some_and(|tail| tail.eq_ignore_ascii_case(".epub")));
+        if let Some(end) = stem { format!("{}.docx", &name[..end]).into() } else { name.into() }
     }
 }

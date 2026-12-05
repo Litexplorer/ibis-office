@@ -159,6 +159,7 @@ pub mod zip;
 pub mod repair;
 pub use repair::{RepairLogEntry, RepairLogLevel, RepairMode, RepairReport, RepairedWorkbook, RepairedDocument, repair_workbook, repair_document};
 pub mod chart_template;
+pub mod epub;
 pub use chart_template::{apply_chart_template, chart_to_crtx, chart_to_xml, read_crtx};
 pub use ibis_ooxml;
 
@@ -257,6 +258,8 @@ pub(crate) fn is_opendocument(data: &[u8]) -> bool {
 /// main part.
 pub fn read(data: &[u8]) -> Result<Presentation, Error> {
     if is_opendocument(data) { return Err(Error::new(ODF_MESSAGE)); }
+    // An EPUB book is read as a reflowable document, chapter after chapter in the flow.
+    if epub::is_epub(data) { return epub::open(data.to_vec()).map(|opened| opened.presentation); }
     if xls::is_bare_biff(data) { return Err(xls::bare_biff_error()); }
     if markdown::is_markdown(data) { return markdown::read_markdown(data); }
     // An old workbook (.xls) is read as the .xlsx made from it.
@@ -307,7 +310,8 @@ impl Kind {
         match extension.to_ascii_lowercase().as_str() {
             "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "pps" | "pot" | "odp" | "otp" => Some(Kind::Presentation),
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" => Some(Kind::Workbook),
-            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "md" | "markdown" | "jtd" | "jtt" | "jttc" => Some(Kind::Document),
+            // An EPUB book takes the reflowable document path, like the Word documents here.
+            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "md" | "markdown" | "jtd" | "jtt" | "jttc" | "epub" => Some(Kind::Document),
             "pdf" | "ofd" | "xps" | "oxps" | "xdw" | "xbd" | "vsdx" => Some(Kind::Pdf),
             _ => None,
         }
@@ -319,7 +323,7 @@ impl Kind {
     }
 
     /// The extensions of the files that can be opened (what `from_extension` knows), for the file dialog.
-    pub const OPENABLE_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "docx", "docm", "dotx", "dotm", "doc", "dot", "hwp", "hwpx", "md", "markdown", "jtd", "jtt", "jttc", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx"];
+    pub const OPENABLE_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "docx", "docm", "dotx", "dotm", "doc", "dot", "hwp", "hwpx", "md", "markdown", "jtd", "jtt", "jttc", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "epub"];
 
     /// The kind of document contained in `presentation`.
     pub fn of(presentation: &Presentation) -> Self {

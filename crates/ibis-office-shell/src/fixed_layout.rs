@@ -122,6 +122,10 @@ pub fn open_any(name: &str, data: Vec<u8>) -> Result<ibis_formats::Opened, Strin
     if is_fixed_layout(extension, &data) {
         return open_fixed_layout(data.into(), None);
     }
+    // An EPUB book goes by the reflowable document path: its chapters as one flowing document.
+    if ibis_formats::epub::is_epub(&data) {
+        return ibis_formats::epub::open(data).map_err(|e| e.to_string());
+    }
     // A Hancom document (HWP 5.0, HWPX) opens as a converted Word document, which is saved as a new .docx.
     if let Some(format) = ibis_formats::hwp::Format::detect(extension, &data) {
         return format.open(&data).map_err(|e| e.to_string());
