@@ -630,6 +630,9 @@ pub struct BaseEditor {
     /// Whether the save confirmation was asked by closing the window (its close button, or quitting the app) rather
     /// than by ファイル > 閉じる: once answered, the window goes instead of showing the start view (GitHub issue #27).
     pub close_window_after_confirm: bool,
+    /// Whether the save confirmation was asked by closing the tab shown (its ×, or ⌘W in a window of tabs) rather than by
+    /// closing the window: once answered, the tab leaves the window's set instead of the window going (shell/tabs.rs).
+    pub close_tab_after_confirm: bool,
     /// Whether the confirmation dialog asking to specify the Office executable path is open (#26).
     pub office_path_confirm_dialog_open: bool,
     /// The watching of the file on disk for changes by other apps, and the question it asks (shell/file_watch.rs).
@@ -1002,6 +1005,7 @@ impl BaseEditor {
             soft_proof: true,
             print_cmyk_origin: None,
             close_window_after_confirm: false,
+            close_tab_after_confirm: false,
             office_path_confirm_dialog_open: false,
             watch: Default::default(),
             side_by_side: false,
@@ -1766,6 +1770,26 @@ impl BaseEditor {
         self.set_status(status, cx);
     }
 
+    /// The tab's × (or ⌘W in a window of tabs): close this document's tab, asking first when it has changes not saved. The
+    /// last tab closes the window as ファイル > 閉じる does (shell/tabs.rs).
+    pub fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        let id = cx.entity_id();
+        if self.save_confirm_dialog_open {
+            return;
+        }
+        if !crate::tabs::has_tabs(window, cx) {
+            self.close_file(&CloseFile, window, cx);
+            return;
+        }        if self.is_dirty() {
+            self.close_tab_after_confirm = true;
+            self.ask_to_save(true, cx);
+            return;
+        }
+        self.force_close_file(window, cx);
+        crate::tabs::remove_tab_later(handle, id, cx);
+    }
+
     /// ファイル > 閉じる: close the open file and show the start view
     /// (スタート画面) in the window, as Office does.
     pub fn close_file(&mut self, _: &CloseFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -1774,6 +1798,12 @@ impl BaseEditor {
         // and does nothing in the start view (closing the window would end the app).
         if crate::mobile_os::is_mobile_os() {
             self.back_to_start_on(true, window, cx);
+            return;
+        }
+        // A window that shows its documents as tabs: 閉じる closes the tab shown, not the window (the window goes with its last
+        // tab; shell/tabs.rs).
+        if crate::tabs::has_tabs(window, cx) && !crate::host::is_connected() {
+            self.close_tab(window, cx);
             return;
         }
         if !self.has_document {
@@ -1870,6 +1900,12 @@ impl BaseEditor {
             return false;
         }
         if !self.is_dirty() {
+            // A window of tabs: another tab with changes not saved is moved to and asked first (the window goes once every
+            // tab is answered).
+            if let Some(other) = crate::tabs::first_dirty_other(window, cx) {
+                crate::tabs::ask_to_close_later(window.window_handle(), other, cx);
+                return false;
+            }
             return true;
         }
         let me = cx.entity_id();
@@ -1895,8 +1931,21 @@ impl BaseEditor {
             self.host_run_after(after, window, cx);
             return;
         }
+        // The question was the tab's (its ×, or ⌘W): the tab leaves the window's set (the window stays, and shows the tab
+        // before it) and the window is not asked about (shell/tabs.rs).
+        if std::mem::take(&mut self.close_tab_after_confirm) {
+            self.close_window_after_confirm = false;
+            self.force_close_file(window, cx);
+            crate::tabs::remove_tab_later(window.window_handle(), cx.entity_id(), cx);
+            return;
+        }
         if std::mem::take(&mut self.close_window_after_confirm) {
             self.force_close_file(window, cx);
+            // A window of tabs asks its other tabs with changes before it goes (each one is moved to and asked).
+            if let Some(other) = crate::tabs::first_dirty_other(window, cx) {
+                crate::tabs::ask_to_close_later(window.window_handle(), other, cx);
+                return;
+            }
             window.remove_window();
         } else {
             self.force_close_file(window, cx);
@@ -4245,6 +4294,12 @@ impl BaseEditor {
         self.sync_context_menus(cx);
         #[cfg(not(target_family = "wasm"))]
         self.advance_window_switcher(window, cx);
+        // The window's documents, as tabs, above everything it shows (nothing with one document: the title row has its name).
+        let me = cx.entity();
+        let d = match crate::tabs::render_tab_strip(&me, self, window, cx) {
+            Some(strip) => d.child(strip),
+            None => d,
+        };
         // The mock's layout (shell/chrome.rs): the title row, the menu bar
         // and the toolbar (the first two hidden by the toolbar's ^), the
         // document with the sidebar on its right, and the status bar.
@@ -4641,7 +4696,7 @@ impl BaseEditor {
 
     /// The browser has one window and no Window menu: it only tells the table about it (the AIアシスタント's tools find the document through the table).
     #[cfg(target_family = "wasm")]
-    fn sync_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sync_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::open_documents::OpenDocuments;
         if self.has_document {
             let (handle, me, weak) = (window.window_handle(), self.entity_id, cx.entity().downgrade());
@@ -4653,7 +4708,7 @@ impl BaseEditor {
 
     /// Tell the app's table of open documents about this window, and read the table back (once a frame).
     #[cfg(not(target_family = "wasm"))]
-    fn sync_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sync_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::open_documents::OpenDocuments;
         let active = window.is_window_active();
         let activated = active && !self.window_was_active;
@@ -4955,6 +5010,7 @@ impl BaseEditor {
                 save_loss_acknowledged: _,
                 infobar_forced: _,
                 close_window_after_confirm: _,
+                close_tab_after_confirm: _,
                 office_path_confirm_dialog_open: _,
                 watch: _,
                 side_by_side: _,

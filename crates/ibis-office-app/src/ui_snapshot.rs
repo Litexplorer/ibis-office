@@ -88,6 +88,8 @@ pub(crate) fn run(
             });
             let focus = view.read(app).focus_handle.clone();
             focus.focus(window, app);
+            // The window's documents, as tabs: the window is made as the app makes one (shell/app.rs).
+            crate::shell::tabs::install(window, view.clone(), app);
             *slot.borrow_mut() = Some(view.clone());
             app.new(|cx| Root::new(view, window, cx))
         })
@@ -105,6 +107,13 @@ pub(crate) fn run(
     for (n, step) in split_steps(steps).iter().map(|s| s.trim()).enumerate() {
         let middle = cx.update(|app| editor.read(app).workspace_bounds.map(|b| b.center()));
         let middle = middle.unwrap_or(point(px(640.), px(400.)));
+        // Another document of the window, as a tab (shell/tabs.rs): made on the app, not inside this window's update (a window
+        // cannot be updated while its own update runs).
+        if let Some(path) = step.strip_prefix("tab:") {
+            cx.update(|app| {
+                crate::shell::tabs::open_path_in_tab(window.into(), path.into(), app);
+            });
+        }
         cx.update_window(window.into(), |_, window, app| {
             let zoom_wheel = step.strip_prefix("zoom-wheel:");
             if let Some(args) = step.strip_prefix("wheel:").or(zoom_wheel) {
@@ -158,6 +167,9 @@ pub(crate) fn run(
                     let modifiers = Modifiers { shift: c.is_uppercase(), ..Default::default() };
                     window.dispatch_keystroke(Keystroke { modifiers, key, key_char: Some(c.to_string()) }, app);
                 }
+            } else if let Some(path) = step.strip_prefix("open-or-raise:") {
+                // What the Open dialog, the recent files and a drop do (`BaseEditor::open_path_or_raise`): a tab of the window.
+                editor.update(app, |e, cx| e.open_path_or_raise(path.into(), window, cx));
             } else if let Some(path) = step.strip_prefix("open:") {
                 editor.update(app, |e, cx| e.open_path(path.into(), None, window, cx));
             } else if step == "slideshow" {

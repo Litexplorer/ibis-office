@@ -224,6 +224,9 @@ ibisOffice --export ui --out-dir output/
 
 # Capture editor state when document is loaded
 ibisOffice --export ui --out-dir output/ presentation.pptx
+
+# Open another document as a tab of the same window, then a picture of each state
+ibisOffice --export ui --out-dir output/ --steps 'tab:notes.md,click:45:15' report.md
 ```
 
 ---

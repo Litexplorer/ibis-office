@@ -1227,7 +1227,12 @@ pub fn run_native() {
             // The files that are open are watched for changes by other apps (shell/file_watch.rs).
             shell::file_watch::start(cx);
             // The app ends with its last window, but on a Mac (K0150: it stays, as macOS's document apps do; `last_window_closed_ends_the_app`).
-            cx.on_window_closed(|cx, _| quit_if_last_window_closed(cx)).detach();
+            cx.on_window_closed(|cx, window_id| {
+                // A closed window's tabs go with it (shell/tabs.rs).
+                shell::tabs::forget_window_id(window_id, cx);
+                quit_if_last_window_closed(cx);
+            })
+            .detach();
             timing::mark("app");
             // A file handed over at launch stands in for one named on the
             // command line. The window opens at once, with an empty

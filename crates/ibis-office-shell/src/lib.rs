@@ -181,6 +181,7 @@ pub mod menu_bar;
 pub mod menu_context;
 // The table of the open windows' documents: the desktop's Window menu reads it; the AIアシスタント's tools reach a window's document through it (the browser's too, K0110).
 pub mod open_documents;
+pub mod tabs;
 pub mod live_access;
 pub mod assistant_access;
 #[cfg(not(target_family = "wasm"))]

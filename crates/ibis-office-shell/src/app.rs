@@ -414,10 +414,16 @@ fn open_window_at(width: f32, remember: bool, cascade: bool, deferred: bool, cx:
         });
         let focus = view.read(cx).focus_handle.clone();
         focus.focus(window, cx);
+        // The window's documents, as tabs: its first is the view itself (shell/tabs.rs). A file opened while a document is in
+        // front becomes another tab of this window (`app.open-in-tab`).
+        crate::tabs::install(window, view.clone(), cx);
         // The window's close button asks whether to save edits not saved (GitHub issue #27).
         let editor = view.downgrade();
         // The window's size and place (not maximized or full screen: the bounds it returns to) are kept for the next one when it closes.
         window.on_window_should_close(cx, move |window, cx| {
+            // The tab shown answers; the other tabs with changes are moved to and asked one at a time
+            // (`BaseEditor::window_should_close`).
+            let editor = crate::tabs::active_editor(window, cx).map(|editor| editor.downgrade()).unwrap_or_else(|| editor.clone());
             let closing = editor.update(cx, |editor, cx| editor.window_should_close(window, cx)).unwrap_or(true);
             #[cfg(not(target_family = "wasm"))]
             if closing && remember && editor.update(cx, |editor, _| editor.has_document).unwrap_or(false) {
@@ -457,6 +463,15 @@ fn open_path_with(path: std::path::PathBuf, cascade: bool, cx: &mut App) {
     // overwrite the other): its window comes to the front.
     if crate::open_guard::raise_if_open(&path, None, cx) {
         return;
+    }
+    // A file opened while a document is in front becomes another tab of that window (the setting `app.open-in-tab`, on by
+    // default); a window on its start view still takes the file itself (shell/tabs.rs).
+    if crate::tabs::open_in_tabs() {
+        if let Some(window) = crate::tabs::front_window(cx) {
+            if crate::tabs::open_path_in_tab(window, path.clone(), cx) {
+                return;
+            }
+        }
     }
     for window in cx.windows() {
         let Some(root) = window.downcast::<Root>() else { continue };

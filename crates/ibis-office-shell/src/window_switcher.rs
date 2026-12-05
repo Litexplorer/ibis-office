@@ -121,6 +121,11 @@ impl BaseEditor {
         }
         let Some(doc) = OpenDocuments::read(cx).into_iter().find(|d| d.id == id) else { return };
         OpenDocuments::activate(cx, id);
+        // A tab of this window (another document of it, shell/tabs.rs): the tab is shown, no window comes forward.
+        if doc.window == window.window_handle() {
+            crate::tabs::activate_document_later(doc.window, id, cx);
+            return;
+        }
         let _ = doc.window.update(cx, |_, window, _| window.activate_window());
     }
 

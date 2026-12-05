@@ -58,8 +58,18 @@ pub(crate) fn raise(window: AnyWindowHandle, cx: &mut App) {
     cx.activate(true);
 }
 
-/// If a window other than `skip`'s already has `path`, raise it and say so.
+/// If a window other than `skip`'s already has `path`, raise it and say so. A tab the window is not showing is moved to
+/// (the window's root view is the tab shown: shell/tabs.rs).
 pub(crate) fn raise_if_open(path: &Path, skip: Option<EntityId>, cx: &mut App) -> bool {
+    for window in cx.windows() {
+        let Some(editor) = crate::tabs::editor_showing(window, path, skip, cx) else { continue };
+        if Some(editor.entity_id()) == skip {
+            continue;
+        }
+        crate::tabs::activate_document_later(window, editor.entity_id(), cx);
+        raise(window, cx);
+        return true;
+    }
     match find_open_window(path, skip, cx) {
         Some(window) => {
             raise(window, cx);
@@ -84,6 +94,13 @@ impl BaseEditor {
             if own {
                 window.activate_window();
             }
+            return;
+        }
+        // A window that shows a document opens the file as another tab of itself (`app.open-in-tab`): the Open dialog, the
+        // recent files and a drop all come here. A window with no document (the start view) takes the file itself, below.
+        #[cfg(not(target_family = "wasm"))]
+        if self.has_document && crate::tabs::open_in_tabs() && !crate::host::is_connected() {
+            crate::tabs::open_path_in_tab_later(window.window_handle(), path, cx);
             return;
         }
         // A window with a document of its own keeps it: the file opens in another window (the browser's page has one editor: `open_file`).
