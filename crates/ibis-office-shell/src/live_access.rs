@@ -56,7 +56,10 @@ pub fn list(cx: &App) -> Vec<WindowDocument> {
         .filter_map(|d| {
             let editor = d.editor.upgrade()?;
             let editor = editor.read(cx);
-            Some(WindowDocument { id: id_of(&d), name: d.name.to_string(), path: editor.file_path(), kind: d.kind, dirty: editor.document.is_dirty(), has_source: editor.source.is_some() })
+            // A document read from a file of another format (an EPUB book, an old .doc) has no path of its own: the file it came
+            // from is the one the tools name (what they open, save and export from).
+            let path = editor.file_path().or_else(|| editor.converted_from.clone());
+            Some(WindowDocument { id: id_of(&d), name: d.name.to_string(), path, kind: d.kind, dirty: editor.document.is_dirty(), has_source: editor.source.is_some() })
         })
         .collect()
 }
@@ -79,7 +82,8 @@ pub fn take(cx: &mut App, id: &str) -> Result<TakenDocument, Refused> {
                 };
                 // What is being typed in the window is part of the document.
                 editor.commit_edit(window, cx);
-                let path = editor.file_path();
+                // The file the tools name: a document read from another format's file has none of its own.
+                let path = editor.file_path().or_else(|| editor.converted_from.clone());
                 let document = std::mem::take(&mut editor.document);
                 Ok(TakenDocument { document, source, path, name, kind })
             })

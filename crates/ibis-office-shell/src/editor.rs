@@ -595,6 +595,11 @@ pub struct BaseEditor {
     /// The file's path, for ⌘S (none in the browser, or for a new document).
     #[cfg(not(target_family = "wasm"))]
     pub path: Option<std::path::PathBuf>,
+    /// The file this window's document was read from when the window has no path of its own: an EPUB book or an old file
+    /// (.doc, .xls, .ppt) read as a document of another format, which saving writes as a new file and never over. It says
+    /// where the document came from to the open-documents table (the MCP server's `path`) and to Save As's name.
+    #[cfg(not(target_family = "wasm"))]
+    pub converted_from: Option<std::path::PathBuf>,
     /// A unique identifier of the file read into the window, shared by the windows that show the same file
     /// (`FormatInfo::several_windows`). 0: none.
     pub file_id: u64,
@@ -989,6 +994,8 @@ impl BaseEditor {
             opened_from_legacy: false,
             #[cfg(not(target_family = "wasm"))]
             path: None,
+            #[cfg(not(target_family = "wasm"))]
+            converted_from: None,
             file_id: NEXT_FILE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             window_number: None,
             save_confirm_dialog_open: false,
@@ -1593,10 +1600,15 @@ impl BaseEditor {
                         this.load(loaded.presentation, if is_update_log || is_epub { name.clone() } else { format!("{stem}.{extension}").into() }, window, cx);
                         this.set_loaded_source(loaded.source);
                         this.path = None;
+                        // Where the document came from: saving asks for another name and never writes this file, but the window
+                        // still says what it opened (its title and the open-documents table's path).
+                        this.converted_from = Some(path.clone());
                         this.document.set_file(None);
                         this.update_log = is_update_log;
                         if is_update_log {
                             window.set_window_title(&format!("{} - ibisOffice", crate::i18n::format("fix.update.log-title", &[("name", &name)])));
+                        } else {
+                            this.refresh_window_title(window);
                         }
                         if this.update_log {
                             this.read_only = true;
@@ -2462,6 +2474,10 @@ impl BaseEditor {
                 crate::file_watch::watch(path);
             }
             self.file_read_only = path.as_ref().is_some_and(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().readonly()));
+            if path.is_some() {
+                // The document is a file of its own now (a save wrote it): it no longer only came from the one it was read from.
+                self.converted_from = None;
+            }
             self.path = path;
         }
         #[cfg(target_family = "wasm")]
@@ -4995,6 +5011,8 @@ impl BaseEditor {
                 source: _,
                 #[cfg(not(target_family = "wasm"))]
                 path: _,
+                #[cfg(not(target_family = "wasm"))]
+                converted_from: _,
                 file_id: _,
                 window_number: _,
                 save_confirm_dialog_open: _,

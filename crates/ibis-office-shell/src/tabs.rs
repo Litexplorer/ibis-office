@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::component::{Root, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Root, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -182,6 +182,9 @@ pub fn activate_editor(editor: Entity<BaseEditor>, window: &mut Window, cx: &mut
     }
     let focus = editor.read(cx).focus_handle.clone();
     window.replace_root(cx, |window, cx| Root::new(editor.clone(), window, cx));
+    // The title row names the file the window shows, and a tab switch changed the file: opening a file set the title once, for the
+    // file of the first tab, so every switch (and the tab a file is opened into) says its own name here.
+    editor.read(cx).refresh_window_title(window);
     focus.focus(window, cx);
 }
 
@@ -259,8 +262,8 @@ pub fn ask_to_close_later(handle: AnyWindowHandle, editor: Entity<BaseEditor>, c
     });
 }
 
-/// The tab `id` of the window is closed (its question answered, or it had no changes): it leaves the set and the tab after it
-/// (or before, or none: the window closes with its last tab) is shown.
+/// The tab `id` of the window is closed (its question answered, or it had no changes): it leaves the set and the table of open
+/// documents, and the tab after it (or before, or none: the window closes with its last tab) is shown.
 pub fn remove_tab_later(handle: AnyWindowHandle, id: EntityId, cx: &mut App) {
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, cx| {
@@ -271,8 +274,16 @@ pub fn remove_tab_later(handle: AnyWindowHandle, id: EntityId, cx: &mut App) {
                 cx.notify();
                 (set.active().cloned(), set.is_empty())
             });
+            // The document has left the window, so it leaves the table of open documents too: the table would go on listing a
+            // document no tab shows (its last name and unsaved mark) until a later sync pruned it.
+            crate::open_documents::OpenDocuments::unregister(cx, id);
             match next {
-                Some(next) => activate_editor(next, window, cx),
+                // The tab shown now tells the table it is the one in front: `activate_editor` syncs only the tab being left, and
+                // the set's shown tab is already this one, so nothing else would.
+                Some(next) => {
+                    next.update(cx, |next, cx| next.sync_open_documents(window, cx));
+                    activate_editor(next, window, cx)
+                }
                 None if last => window.remove_window(),
                 None => {}
             }
@@ -347,7 +358,13 @@ pub fn render_tab_strip(editor: &Entity<BaseEditor>, me: &BaseEditor, window: &W
     let shown = editor.entity_id();
     let weak = editor.downgrade();
     let handle = window.window_handle();
-    let mut row = h_flex().id("tab-strip").h(px(30.)).flex_shrink_0().w_full().items_end().gap(px(2.)).px(px(8.)).overflow_hidden().bg(crate::palette::rgb(0xeef1f7));
+    // The strip's colours are the theme's, so that the dark appearance turns them over with the rest of the chrome: the strip is
+    // the title row's colour (`chrome::APP_BG`, as `chrome.rs` draws that row), the tab shown the surface the document under it goes
+    // on from, the labels the theme's text (the ✕ its muted one) and a tab pointed at the accent the theme gives a list row.
+    let theme = cx.theme();
+    let (surface, text, muted, hover) = (theme.background, theme.foreground, theme.muted_foreground, theme.accent);
+    let strip: Hsla = crate::palette::rgb(crate::chrome::APP_BG).into();
+    let mut row = h_flex().id("tab-strip").h(px(30.)).flex_shrink_0().w_full().items_end().gap(px(2.)).px(px(8.)).overflow_hidden().bg(strip);
     for (index, (id, name, dirty)) in rows.into_iter().enumerate() {
         let is_shown = id == shown;
         // That tab is shown (`activate_later`: the root view is replaced once this update has finished).
@@ -373,11 +390,11 @@ pub fn render_tab_strip(editor: &Entity<BaseEditor>, me: &BaseEditor, window: &W
                 .items_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .bg(if is_shown { crate::palette::rgb(0xffffff) } else { crate::palette::rgb(0xeef1f7) })
-                .when(!is_shown, |d| d.hover(|s| s.bg(crate::palette::shade(0.85, 0.5))))
+                .bg(if is_shown { surface } else { strip })
+                .when(!is_shown, |d| d.hover(|s| s.bg(hover)))
                 .on_click(crate::chrome::listener(&weak, &handler))
-                .child(div().min_w_0().truncate().text_size(px(12.)).text_color(crate::palette::rgb(0x2f3239)).child(name))
-                .when(dirty, |d| d.child(div().text_size(px(10.)).text_color(crate::palette::rgb(0x2f3239)).child("●")))
+                .child(div().min_w_0().truncate().text_size(px(12.)).text_color(text).child(name))
+                .when(dirty, |d| d.child(div().text_size(px(10.)).text_color(text).child("●")))
                 .when(is_shown, |d| {
                     let weak = weak.clone();
                     d.child(
@@ -389,9 +406,9 @@ pub fn render_tab_strip(editor: &Entity<BaseEditor>, me: &BaseEditor, window: &W
                             .justify_center()
                             .rounded(px(3.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(crate::palette::shade(0.75, 0.6)))
+                            .hover(|s| s.bg(hover))
                             .on_click(crate::chrome::listener(&weak, &close))
-                            .child(crate::chrome::icon("close", 12., crate::palette::rgb(0x5f636b).into())),
+                            .child(crate::chrome::icon("close", 12., muted)),
                     )
                 }),
         );
