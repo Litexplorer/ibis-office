@@ -13,10 +13,16 @@ use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, boolean, document_id, object, string};
 use crate::error::ToolError;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::paths::{self, DOCUMENT_EXTENSIONS};
 use crate::service::{Args, Fingerprint, Open, RevisionInfo, Service, hex};
+
+/// The extensions `app_open_document` opens (a save keeps to `DOCUMENT_EXTENSIONS`): the OOXML ones, and the older binary
+/// formats (`.doc`, `.xls`, `.ppt`, `.xlsb`) that have no package of their own and are read as the OOXML made from them (see
+/// `to_ooxml`). Each of them is a format `Kind::from_extension` names; the OpenDocument, PDF, EPUB, HWP and text files it also
+/// names are not opened here.
+const OPEN_EXTENSIONS: &[&str] = &["docx", "docm", "dotx", "dotm", "doc", "dot", "xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "xlsb", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot"];
 
 fn no_running_app() -> ToolError {
     ToolError::new("no_running_app", "no running ibisOffice is connected: start this server with --running-app, with ibisOffice open")
@@ -60,7 +66,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_open_document",
-            description: "Open a docx, xlsx or pptx file (under an allowed folder) and get its document_id. Nothing is run and nothing outside the file is fetched.",
+            description: "Open a docx, xlsx or pptx file (under an allowed folder) and get its document_id; an older file (doc, xls, ppt, xlsb) is converted to the OOXML made from it and opened the same way. Nothing is run and nothing outside the file is fetched.",
             access: Access::Read,
             returns_content: false,
             schema: &|| {
@@ -224,6 +230,30 @@ fn parse_version(args: &Value) -> Result<Version, ToolError> {
     }
 }
 
+/// The bytes of an older file (`.doc`, `.xls`, `.ppt`, `.xlsb`) as the OOXML package made from it: `docx_convert::import_doc_to_docx_bytes`,
+/// `xls`/`xlsb`'s `to_xlsx` or `ppt_write::to_pptx`, which is what the desktop program converts one to before it opens it. A file that is
+/// already a package is read as it is, whatever it is named (an old encrypted file is decrypted to one too); a conversion that fails gives
+/// that format's own message, as an `unsupported_format`.
+fn to_ooxml(path: &Path, data: Vec<u8>) -> Result<Vec<u8>, ToolError> {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let converted = if extension == "xlsb" {
+        // A binary workbook is a zip as well, but not one the reading understands: it is converted like the formats below.
+        ibis_formats::xlsb_to_xlsx(&data)
+    } else {
+        // A zip is an OOXML package already: nothing to convert. The .doc, .xls and .ppt that are left are compound files.
+        if data.starts_with(b"PK") {
+            return Ok(data);
+        }
+        match extension.as_str() {
+            "doc" | "dot" => ibis_formats::docx_convert::import_doc_to_docx_bytes(&data),
+            "xls" | "xlt" => ibis_formats::xls_to_xlsx(&data),
+            "ppt" | "pps" | "pot" => ibis_formats::ppt_to_pptx(&data),
+            _ => return Ok(data),
+        }
+    };
+    converted.map_err(|e| ToolError::new("unsupported_format", format!("the .{extension} file could not be converted to OOXML: {e}")))
+}
+
 fn open_document(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let version = parse_version(args)?;
     if let Version::OpenDocument(from) = &version {
@@ -260,7 +290,7 @@ fn open_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
         return Ok(info);
     }
     let git = matches!(version, Version::Git(_));
-    let located = paths::locate(&service.allow_dirs, args.opt_str("folder")?, args.str_arg("path")?, DOCUMENT_EXTENSIONS, !git)?;
+    let located = paths::locate(&service.allow_dirs, args.opt_str("folder")?, args.str_arg("path")?, OPEN_EXTENSIONS, !git)?;
     let path = located.real.clone();
     if service.documents.len() >= service.limits.max_documents {
         return Err(ToolError::new("out_of_range", format!("{} documents are open already; close one first", service.documents.len())));
@@ -296,14 +326,18 @@ fn open_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
 
 /// The bytes of a file read as the version `revision` says, opened as a new document.
 fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: RevisionInfo, pinned: bool) -> Result<Value, ToolError> {
+    // The bytes as they were read (an old format's own bytes, not the OOXML made from them): the limit is on what the file expands to,
+    // and the fingerprint is of the file on disk, which a saving over it checks.
     if let Some(expanded) = paths::expanded_size(&data)
         && expanded > (data.len() as u64).saturating_mul(service.limits.max_expansion).max(1 << 20)
     {
-        return Err(ToolError::new("file_too_large", format!("the file would expand to {expanded} bytes (more than {} times its size)", service.limits.max_expansion)));
+        return Err(ToolError::new("file_too_large", format!("the file would expand to {expanded} bytes (more than {} times its size; --max-expansion)", service.limits.max_expansion)));
     }
     let fingerprint = Fingerprint::of_file(&path, &data);
     let has_macros = Kind::has_macros(path.extension().and_then(|e| e.to_str()).unwrap_or(""));
     let is_table = path.extension().and_then(|e| e.to_str()).is_some_and(ibis_formats::Kind::is_text_table_extension);
+    // An older file (`.doc`, `.xls`, `.ppt`, `.xlsb`) is read as the OOXML package made from it, as the desktop program does.
+    let data = to_ooxml(&path, data)?;
     let opened = (if is_table { ibis_odf::open_progressive_table_with(data, usize::MAX, None).map(|(opened, _)| opened) } else { ibis_odf::open(data) }).map_err(|e| {
         let message = e.to_string();
         if message.contains("パスワード") || message.contains("暗号") || message.to_ascii_lowercase().contains("password") || message.to_ascii_lowercase().contains("encrypt") {

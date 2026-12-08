@@ -23,7 +23,7 @@ pub struct Limits {
     pub max_documents: usize,
     /// The size of a file that is opened, in bytes (200 MB).
     pub max_file_size: u64,
-    /// The size a zip may expand to, as a multiple of the file's size (a zip bomb stops here).
+    /// The size a zip may expand to, as a multiple of the file's size (a zip bomb stops here): `--max-expansion`, 20 by default.
     pub max_expansion: u64,
     /// The bytes of a tool's result before it is paged.
     pub page_bytes: usize,

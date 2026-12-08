@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! The arguments of the server (design 4.2): `[--allow-dir <folder>]… [--read-only] [--max-documents N] [--max-file-size MB] [--running-app] [--http <port> [--allow-origin <origin>]…]`.
+//! The arguments of the server (design 4.2): `[--allow-dir <folder>]… [--read-only] [--max-documents N] [--max-file-size MB] [--max-expansion N] [--running-app] [--http <port> [--allow-origin <origin>]…]`.
 
 use std::path::PathBuf;
 
 use ibis_doc_service::{Limits, Service};
 use serde_json::{Value, json};
 
-const HELP: &str = "ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--max-documents N] [--max-file-size MB] [--http <port> [--allow-origin <origin>]...]\n\
+const HELP: &str = "ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--max-documents N] [--max-file-size MB] [--max-expansion N] [--http <port> [--allow-origin <origin>]...]\n\
 ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--running-app] --call <tool> [--args <JSON>] [--folder <folder>] [--revision working-tree|git|open-document] [--commit <sha>] [--expected-revision <value>]\n\n\
 Runs a Model Context Protocol server on standard input and output (or, with --http, on 127.0.0.1): docx, xlsx and pptx files under the allowed folders can be read, edited and saved by an AI.\n\
   --allow-dir <folder>   a folder whose files may be opened and saved (repeatable; with none, no file is reachable)\n\
   --read-only            offer only the tools that read\n\
   --max-documents N      documents open at once (default 8)\n\
   --max-file-size MB     the largest file that is opened (default 200)\n\
-  --running-app         also use the documents open in the windows of the running ibisOffice of this user (unsaved changes and all): app_list_window_documents lists them, and the docx_*, xlsx_* and pptx_* tools take their document_id (w and a number). The folders and limits above are kept to for them too. Not with --http
-\n  --http <port>          listen on http://127.0.0.1:<port>/mcp (Streamable HTTP, no TLS and no sign-in: for OpenAI's Secure MCP Tunnel, whose tunnel-client calls it from this computer) instead of standard input and output; there is no default port\n\
+  --max-expansion N      how many times its own size a file may expand to when it is opened (a zip bomb stops here; default 20)\n\
+  --running-app         also use the documents open in the windows of the running ibisOffice of this user (unsaved changes and all): app_list_window_documents lists them, and the docx_*, xlsx_* and pptx_* tools take their document_id (w and a number). The folders and limits above are kept to for them too. Not with --http\n\
+  --http <port>          listen on http://127.0.0.1:<port>/mcp (Streamable HTTP, no TLS and no sign-in: for OpenAI's Secure MCP Tunnel, whose tunnel-client calls it from this computer) instead of standard input and output; there is no default port\n\
   --allow-origin <origin>  with --http: a web page of this origin may call (repeatable; pages of 127.0.0.1 and localhost always may, calls with no Origin always may)\n\
   --call <tool>          call one tool once and print its result as JSON on standard output (an error: a non-zero exit code and `code: message` on standard error); nothing stays open after it, so a document_id does not reach a next run\n\
   --args <JSON>          with --call: the tool's arguments, a JSON object (default {})\n\
@@ -56,6 +57,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
             "--running-app" => running_app = true,
             "--max-documents" => limits.max_documents = value()?.parse().ok().filter(|n| *n >= 1).ok_or("--max-documents needs a number, 1 or more")?,
             "--max-file-size" => limits.max_file_size = value()?.parse::<u64>().ok().filter(|n| *n >= 1).ok_or("--max-file-size needs a number of megabytes, 1 or more")? * 1024 * 1024,
+            "--max-expansion" => limits.max_expansion = value()?.parse::<u64>().ok().filter(|n| *n >= 1).ok_or("--max-expansion needs a number, 1 or more")?,
             "--http" => http = Some(value()?.parse::<u16>().ok().filter(|p| *p >= 1).ok_or("--http needs a port number, 1 to 65535")?),
             "--allow-origin" => allowed_origins.push(value()?),
             "--call" => call = Some(value()?),
@@ -207,14 +209,14 @@ mod tests {
 
     #[test]
     fn the_arguments_are_read_or_refused() {
-        let o = parse(args(&["--allow-dir", "/a", "--allow-dir", "/b", "--read-only", "--max-documents", "3", "--max-file-size", "10"])).unwrap().unwrap();
-        assert_eq!((o.dirs.len(), o.read_only, o.limits.max_documents, o.limits.max_file_size, o.http), (2, true, 3, 10 * 1024 * 1024, None));
+        let o = parse(args(&["--allow-dir", "/a", "--allow-dir", "/b", "--read-only", "--max-documents", "3", "--max-file-size", "10", "--max-expansion", "40"])).unwrap().unwrap();
+        assert_eq!((o.dirs.len(), o.read_only, o.limits.max_documents, o.limits.max_file_size, o.limits.max_expansion, o.http), (2, true, 3, 10 * 1024 * 1024, 40, None));
         let o = parse(args(&[])).unwrap().unwrap();
-        assert_eq!((o.dirs.len(), o.read_only, o.limits.max_file_size), (0, false, 200 * 1024 * 1024));
+        assert_eq!((o.dirs.len(), o.read_only, o.limits.max_file_size, o.limits.max_expansion), (0, false, 200 * 1024 * 1024, 20));
         let o = parse(args(&["--http", "8765", "--allow-origin", "https://a.example"])).unwrap().unwrap();
         assert_eq!((o.http, o.allowed_origins), (Some(8765), vec!["https://a.example".to_string()]));
         assert!(parse(args(&["--help"])).unwrap().is_none());
-        for bad in [&["--nope"][..], &["--http"], &["--http", "0"], &["--http", "x"], &["--http", "70000"], &["--allow-origin", "https://a.example"], &["--allow-dir"], &["--max-documents", "0"], &["--max-file-size", "x"]] {
+        for bad in [&["--nope"][..], &["--http"], &["--http", "0"], &["--http", "x"], &["--http", "70000"], &["--allow-origin", "https://a.example"], &["--allow-dir"], &["--max-documents", "0"], &["--max-file-size", "x"], &["--max-expansion", "0"], &["--max-expansion", "x"]] {
             assert!(parse(args(bad)).is_err(), "{bad:?}");
         }
     }
